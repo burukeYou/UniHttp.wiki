@@ -992,6 +992,188 @@ public class UserInfo{
 
 
 
+## 3.16   重试功能
+
+UniHttp内部实现了两种重试机制，一种是简单的同步重试机制， 底层原理就是 `for循环 + sleep`去重试,   另一种重试机制是一个高吞吐量的异步重试机制， 底层原理是基于我的另一个重试框架[FastRetry](https://github.com/burukeYou/fast-retry)实现。 这两种重试机制机制分别配套了两个`重试注解@HttpRetry` 和 `@HttpFastRetry`, 下面分别介绍如何使用。
+
+### 3.16.1 @HttpRetry 使用
+这是一个简单的同步重试机制， 如果整个重试任务能在较短时间内能结束 并且也不需要太多的重试策略和逻辑则可以使用
+
+```java
+   // 配置最大重试次数为3， 当发生任意异常时，在1000毫秒后进行重试，
+   @HttpRetry(maxAttempts = 3,delay = 1000)
+    BaseRsp<String > getUser1(@QueryPar("key") String value);
+
+   // 配置最大重试次数为4，当发送IoException时，在5000毫秒后进行重试
+    @HttpRetry(maxAttempts = 4,delay = 5000, include = IoException.class)
+    BaseRsp<String > getUser2(@QueryPar("key") String value);
+```
+
+- maxAttempts：  最大重试次数
+- delay： 重试的间隔时间（毫秒）
+- include：  发生指定异常才重试， 不指定默认所有异常都会进行重试
+
+
+### 3.16.2 @HttpFastRetry 使用
+
+该机制基于异步重试框架[FastRetry](https://github.com/burukeYou/fast-retry)实现， 所以需要引入 FastRetry的核心包依赖(0.3.2版本及以上)
+
+```xml
+    <dependency>
+      <groupId>io.github.burukeyou</groupId>
+      <artifactId>fast-retry-core</artifactId>
+      <version>0.3.2</version>
+    </dependency>
+```
+
+**1、简单使用**
+```java
+    // 配置最大重试次数为3，当发生任意异常时，在2000毫秒后进行重试，
+    @HttpFastRetry(maxAttempts = 3,delay = 2000)
+    BaseRsp<String > get1(@QueryPar("key") String value);
+
+   // 配置最大重试次数为4，当发送IoException时，在5000毫秒后进行重试
+    @HttpFastRetry(maxAttempts = 4,delay = 5000, include = IoException.class)
+    BaseRsp<String > getUser2(@QueryPar("key") String value);
+
+```
+
+
+**2、重试策略Policy使用**
+@HttpFastRetry 的 policy参数支持指定不同的重试策略， 重试策略能够<mark>根据结果</mark>判断是否进行重试。 目前支持三种不同类型的重试策略： `HttpRetryResultPolicy`、`HttpRetryResponsePolicy`、`HttpRetryInterceptorPolicy`
+
+注意上面说的`结果`是指 方法实际返回值的, 也就是Http响应Body反序列化后的对象,  下面三个接口的结果指的都是 UserInfo这个对象
+```java
+  @PostHttpInterface
+  UserInfo getUser();
+ 
+  @PostHttpInterface
+  HttpResponse<UserInfo> getUser();
+
+  @PostHttpInterface
+  Future<UserInfo> getUser();
+```
+
+
+
+1、HttpRetryResultPolicy 和 HttpRetryResponsePolicy 的使用
+这两个实际上是一样的，都是根据结果判断是否进行重试， 只是说后者方法参数能拿到更多的重试信息。
+
+实现这两个策略接口
+```java
+   // 实现HttpRetryResultPolicy
+    public static class MyPolicy1 implements HttpRetryResultPolicy<UserInfo> {
+      //  当用户状态为处理中则继续重试
+      // 返回true表示继续重试、返回false表示停止重试
+        @Override
+        public boolean canRetry(UserInfo info）{
+        	return info.getStatus() == "处理中"
+        }
+    }
+
+ // 实现HttpRetryResponsePolicy
+   public static class MyPolicy2 implements HttpRetryResponsePolicy<UserInfo> {
+      // 返回true表示继续重试、返回false表示停止重试
+        @Override
+        public boolean canRetry(ResultInvocation<UserInfo> arg）{.     
+           // 获取结果
+        	UserInfop info = arg.getBodyResult();
+        	// 获取请求信息
+        	UniHttpRequest request = invocation.getRequest();
+			// 获取响应信息
+            UniHttpResponse response = invocation.getResponse();
+            // 获取当前执行次数
+            long curExecuteCount = invocation.getCurExecuteCount();
+  
+  			// 当用户状态为处理中则继续重试
+        	return info.getStatus() == "处理中"
+        }
+    }
+```
+
+接下来配置到注解上即可
+
+```java
+  // 直接配置到注解上的policy参数上
+  @HttpFastRetry(maxAttempts = 4,policy = MyPolicy1.class)
+  Future<UserInfo> get42(@QueryPar("key") String value);
+  
+  @HttpFastRetry(maxAttempts = 4,policy = MyPolicy2.class)
+  Future<UserInfo> get42(@QueryPar("key") String value);
+
+```
+
+
+2、HttpRetryInterceptorPolicy策略
+该策略则提供更加细粒度的重试控制， 包括每次重试前、重试成功后、重试失败后的控制
+
+```java
+    public static class MyPolicy3 implements HttpRetryInterceptorPolicy<UserInfo> {
+      
+      // 重试之前回调： 如果返回false则停止执行、否则继续执行
+        @Override
+        public boolean beforeExecute(UniHttpRequest uniHttpRequest, HttpRetryInvocation invocation) throws Exception {
+            log.info("执行重试之前 当前执行次数:{}",invocation.getCurExecuteCount());
+            HttpFastRetry httpFastRetry = invocation.getHttpFastRetry();
+            return HttpRetryInterceptorPolicy.super.beforeExecute(uniHttpRequest, invocation);
+        }
+
+      // 重试发生异常时回调：  如果返回false则停止执行、否则继续执行
+        @Override
+        public boolean afterExecuteFail(Exception exception, UniHttpRequest uniHttpRequest, HttpRetryInvocation invocation) throws Exception {
+            log.info("执行重试失败后 当前执行次数:{}",invocation.getCurExecuteCount());
+            return HttpRetryInterceptorPolicy.super.afterExecuteFail(exception, uniHttpRequest, invocation);
+        }
+
+     // 重试成功后回调: 如果返回false则停止执行、否则继续执行
+        @Override
+        public boolean afterExecuteSuccess(UserInfo info, UniHttpRequest uniHttpRequest, UniHttpResponse uniHttpResponse, HttpRetryInvocation invocation) {
+            log.info("执行成功后: {} 当前执行次数:{}", JSON.toJSONString(bodyResult),invocation.getCurExecuteCount());          
+            // 如果为处理中继续执行重试
+            return info.getStatus() == "处理中";
+        }
+    }
+```
+
+然后使用的话也是配置到注解上即可
+
+```java
+  // 直接配置到注解上的policy参数上
+  @HttpFastRetry(maxAttempts = 4,policy = MyPolicy3.class)
+  Future<UserInfo> get42(@QueryPar("key") String value);
+```
+
+
+
+3、多种配置方式
+除了上面介绍的将策略配置到注解上， 还支持其他配置方式
+
+1）： 配置到方法参数上, 在调用时再手动new匿名函数传递
+
+```java
+ @HttpFastRetry(maxAttempts = 4)
+  Future<UserInfo> get43(@QueryPar("key") String value, HttpRetryResultPolicy<UserInfo> policy);
+ 
+```
+
+调用时匿名函数手动传递
+
+```java
+ xxx.get43（"value", userInfo ->  userInfo.getStatus()== "处理中"）
+```
+
+
+
+### 3.6.3 使用外部FastRetry框架
+除了以上内置的重试机制， 也可以直接引入 我的另一个重试框架[FastRetry](https://github.com/burukeYou/fast-retry)来使用重试功能，具体见其文档。 在使用基本与 @HttpFastRetry一致，  区别就是@HttpFastRetry做了深度贴合以及回调一些关于Http相关的信息给到重试，  而FastRetry只是单纯根据方法调用进行重试。 
+
+
+
+
+
+
+ 
+
 
 
 
