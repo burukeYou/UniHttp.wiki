@@ -6,7 +6,7 @@
     <dependency>
       <groupId>io.github.burukeyou</groupId>
       <artifactId>uniapi-http</artifactId>
-      <version>0.2.2</version>
+      <version>0.2.3</version>
     </dependency>
 ```
 
@@ -299,7 +299,7 @@ userAge参数:    `{"bbq":{"kk":{"user": 35}}}`
 ### 3.3.8 BodyMultiPartPar注解
 用于标记Http请求体内容为复杂形式: 对应content-type为 multipart/form-data
 
-支持以下方法参数类型: 对象、Map、普通值、File对象、InputStream、byte[]
+支持以下方法参数类型: 对象、Map、普通值、File对象、InputStream、byte[],   HttpFile
 
 
 ```java
@@ -309,11 +309,15 @@ userAge参数:    `{"bbq":{"kk":{"user": 35}}}`
                             @BodyMultiPartPar("logoImg") InputStream value2,      //  单个表单-文件流
                             @BodyMultiPartPar("logoImg2") File value2,      //  单个表单-文件对象
                             @BodyMultiPartPar User user,                   // 对象
-                            @BodyMultiPartPar Map<String,Object> map)      // Map
+                            @BodyMultiPartPar Map<String,Object> map, // Map
+                            @BodyMultiPartPar HttpFile file)      // 
 ```
 
 如果参数类型是普通值或者文件类型（包含File、InputStream、byte[]），当成单个表单键值对处理，需要手动指定参数名。
-如果参数类型是对象或者Map，当成多个表单键值对处理。 如果字段值或者map的value参数值是文件类型，则自动当成是文件表单字段传递处理
+如果参数类型是对象或者Map，当成多个表单键值对处理。 如果字段值或者map的value参数值是文件类型，则自动当成是文件表单字段传递处理. 
+
+@BodyMultiPartPar 支持指定上传的表单key 和 上传的文件名。 
+HttpFile 是内置提供的一个文件对象，支持动态指定上传文件名不必写死在@BodyMultiPartPar上
 
 
 ### 3.3.9 @BodyBinaryPar注解
@@ -865,7 +869,7 @@ class UserDTO {
 ```
 
 
-### 3.15.1   参数映射绑定-  @JsonPathMapping
+### 3.15.2   参数映射绑定-  @JsonPathMapping
 此该注解仅对 json格式请求体和json格式响应体生效，  该 注解@JsonPathMapping 用于 json路径的参数映射， 实现json的结构和我们定义的类结构不一致的的序列化和反序列化的功能。 `可以理解为 @JSNOField 注解指定别名进行序列化和反序列化的 升级版`。  只不过这个`别名`可以是一个json路径 。 基于该注解可以做请求体结构和 响应体的结构的映射转换。 实现扁平化参数、标准化参数、提取自己需要的参数等功能
 
 
@@ -959,6 +963,32 @@ public class StuJsonRsp {
 }
 ```
 
+### 3.15.3   嵌套模型绑定
+如果需要绑定的模型存在嵌套层级，需要进行二次绑定标记，不然不会处理。
+比如假设以下模型对象BaseResult,  需要对info字段和data字段里面的字段也进行数据绑定， 则需要在字段上面标记 `@ModelBinding`注解， 这样就会对里面的字段进行数据绑定
+```java
+@Getter
+@Setter
+public class BaseResult<R> {
+
+    @JsonPathMapping("$.info.orderNo")
+    private int[] nums333;
+
+    @ModelBinding
+    private UserInfo info;
+    
+    @ModelBinding
+    private R data;
+}
+
+public class UserInfo{
+
+	@JsonPathMapping("$.info.orderNo")
+    private String name2;
+
+}
+
+```
 
 
 
